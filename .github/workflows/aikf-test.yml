@@ -1,0 +1,55 @@
+name: aikf-test
+
+# AI 客服台的离线测试（私仓 Actions 被账单拦截，改由公共仓代跑）。
+# 全部离线：不读真实模型 key，数据目录用临时目录。
+
+on:
+  schedule:
+    - cron: '30 20 * * *'   # 每天 04:30 (UTC+8)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 拉取私仓最新代码
+        env:
+          SRC_TOKEN: ${{ secrets.ORDO_SRC_TOKEN }}
+        run: |
+          set -e
+          git clone --depth 1 "https://x-access-token:${SRC_TOKEN}@github.com/TririLi/triri-ai-kf.git" src
+          cd src && git log --oneline -1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装依赖
+        working-directory: src
+        run: pip install -r requirements.txt
+
+      - name: 语法检查
+        working-directory: src
+        run: python -m py_compile run.py app/*.py app/channels/*.py scripts/*.py
+
+      - name: 单元测试
+        working-directory: src
+        run: |
+          export KF_DATA_DIR=$(mktemp -d)
+          python -m unittest discover -s tests -v
+
+      - name: 冒烟（起服务 + 7 项检查）
+        working-directory: src
+        run: |
+          set -e
+          export KF_DATA_DIR=$(mktemp -d)
+          nohup python run.py > /tmp/kf-server.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8787/api/health >/dev/null && break || sleep 1
+          done
+          python scripts/smoke_test.py
+          curl -sf "http://127.0.0.1:8787/api/health" | python -c "import sys,json;d=json.load(sys.stdin);assert d['ok'],d;print('health:',d['status'])"
