@@ -1,0 +1,87 @@
+name: repo-gate
+
+# 私仓 Actions 被账单拦截，鸿蒙类项目的静态门禁改由本公共仓代跑。
+# 只做文本级检查（敏感信息 / 签名口令 / 构建产物 / 大文件 / 格式），不需要 DevEco SDK。
+
+on:
+  schedule:
+    - cron: '0 20 * * *'   # 每天 04:00 (UTC+8)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [triri-vpn, triri-tvbox]
+    steps:
+      - name: 拉取私仓最新代码
+        env:
+          SRC_TOKEN: ${{ secrets.ORDO_SRC_TOKEN }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -e
+          git clone --depth 1 "https://x-access-token:${SRC_TOKEN}@github.com/TririLi/${REPO}.git" src
+          cd src && git log --oneline -1
+
+      - name: 敏感信息扫描
+        working-directory: src
+        run: |
+          set -e
+          PAT='(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
+          if grep -rInE "$PAT" --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=oh_modules --exclude-dir=build . ; then
+            echo "::error::发现疑似密钥或私钥，禁止合入"; exit 1
+          fi
+          echo "OK: 未发现硬编码密钥"
+
+      - name: 签名配置检查
+        working-directory: src
+        run: |
+          set -e
+          hits=$(grep -rn '"storePassword"\|"keyPassword"' --include='build-profile.json5' . --exclude-dir=.git --exclude-dir=oh_modules || true)
+          if [ -n "$hits" ]; then
+            echo "::error::build-profile.json5 含签名口令，请还原为 signingConfigs: [] 再提交"
+            echo "$hits"; exit 1
+          fi
+          echo "OK: 未提交签名口令"
+
+      - name: 构建产物拦截
+        working-directory: src
+        run: |
+          set -e
+          bad=$(git ls-files | grep -E '\.(hap|hsp|app|jar|aar)$' || true)
+          if [ -n "$bad" ]; then echo "::error::构建产物不应入库："; echo "$bad"; exit 1; fi
+          echo "OK: 未提交构建产物"
+
+      - name: 大文件检查
+        working-directory: src
+        run: |
+          set -e
+          big=$(find . -type f -size +5M -not -path "./.git/*" -not -path "./entry/libs/*" | head -20)
+          if [ -n "$big" ]; then echo "::error::以下文件超过 5MB，请走 Release 附件："; echo "$big"; exit 1; fi
+          echo "OK: 无超大文件"
+
+      - name: Go 格式检查
+        working-directory: src
+        run: |
+          if find . -name "*.go" -not -path "./.git/*" | grep -q .; then
+            bad=$(gofmt -l . | grep -v '^$' || true)
+            if [ -n "$bad" ]; then echo "::error::以下文件未格式化："; echo "$bad"; exit 1; fi
+            echo "OK: gofmt 通过"
+          else
+            echo "跳过：无 Go 代码"
+          fi
+
+      - name: Python 语法检查
+        working-directory: src
+        run: |
+          if find . -name "*.py" -not -path "./.git/*" | grep -q .; then
+            python3 -m compileall -q . && echo "OK: Python 语法通过"
+          else
+            echo "跳过：无 Python 代码"
+          fi
