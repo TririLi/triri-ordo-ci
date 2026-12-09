@@ -1,0 +1,42 @@
+name: monitor-test
+
+# Triri Monitor 企业版离线门禁（私仓 Actions 被账单拦截，由本公共仓代跑——
+# 与 aikf-test 同套路）。失败只在本仓变红，不阻塞私仓推送。
+# 验收脚本 --logic-only：不起真服务，只跑纯逻辑断言；单测覆盖 HTTP 层。
+
+on:
+  schedule:
+    - cron: '50 20 * * *'   # 每天 04:50 (UTC+8)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 拉取私仓最新代码
+        env:
+          SRC_TOKEN: ${{ secrets.ORDO_SRC_TOKEN }}
+        run: |
+          set -e
+          git clone --depth 1 "https://x-access-token:${SRC_TOKEN}@github.com/TririLi/triri-monitor.git" src
+          cd src && git log --oneline -1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装依赖
+        working-directory: src
+        run: pip install -r app/requirements.txt
+
+      - name: 单元测试
+        working-directory: src
+        run: python -m unittest discover -s tests -v
+
+      - name: 验收脚本（logic-only）
+        working-directory: src
+        run: python scripts/acceptance/batch2.py --logic-only
