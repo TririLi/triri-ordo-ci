@@ -31,7 +31,8 @@ jobs:
 
       - name: 安装依赖
         working-directory: src
-        run: pip install -r app/requirements.txt
+        # httpx2：starlette 新版 testclient 的硬依赖（2026-12 起），requirements 未钉需显式装
+        run: pip install -r app/requirements.txt -r app/requirements-dev.txt httpx2
 
       - name: 单元测试
         working-directory: src
